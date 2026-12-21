@@ -42,6 +42,7 @@ func (parts) Prepare(d *schema.Dialect, p *schema.Plan) ([]schema.Change, error)
 	from, to := p.From(), p.To()
 
 	planned := plannedNames(p.Changes)
+	renamed := renamedColumns(p, planned)
 
 	// The columns of each table that change in a way nothing may depend on,
 	// and where the table's first and last such change are.
@@ -63,6 +64,12 @@ func (parts) Prepare(d *schema.Dialect, p *schema.Plan) ([]schema.Change, error)
 	remake := map[schema.Ref][]schema.Change{}
 
 	for i, c := range p.Changes {
+		out = append(out, renamed.before[i]...)
+
+		if renamed.done[i] {
+			continue
+		}
+
 		column, isColumn := c.(schema.AlterColumn)
 		isColumn = isColumn && rewritten(column)
 
@@ -84,7 +91,118 @@ func (parts) Prepare(d *schema.Dialect, p *schema.Plan) ([]schema.Change, error)
 		}
 	}
 
-	return out, nil
+	return append(out, renamed.after...), nil
+}
+
+// aroundRenames is what a plan's column renames need besides: changes to make
+// before the change at an index, those of the plan that are then done already,
+// and changes to make at the end.
+type aroundRenames struct {
+	before map[int][]schema.Change
+	done   map[int]bool
+	after  []schema.Change
+}
+
+// renamedColumns drops the checks and the filtered indexes that read a column
+// before the plan renames it, and makes them again at the end, as the plan leaves
+// them: SQL Server refuses to rename a column that one of them uses (error 15336).
+// It adds what it drops to planned, as Prepare leaves it alone from then on.
+func renamedColumns(p *schema.Plan, planned map[string]bool) aroundRenames {
+	out := aroundRenames{before: map[int][]schema.Change{}, done: map[int]bool{}}
+
+	first, columns := map[schema.Ref]int{}, map[schema.Ref][]string{}
+
+	for i, c := range p.Changes {
+		if c, ok := c.(schema.RenameColumn); ok {
+			if _, seen := first[c.Table]; !seen {
+				first[c.Table] = i
+			}
+
+			// Those of From have the columns' new names already.
+			columns[c.Table] = append(columns[c.Table], c.To)
+		}
+	}
+
+	// leave follows an object through the plan, which may rename or drop it, and
+	// returns the name it ends with, or "" if it is dropped.
+	leave := func(table schema.Ref, name string) string {
+		planned[name] = true
+
+		for i, c := range p.Changes {
+			switch c := c.(type) {
+			case schema.RenameConstraint:
+				if c.Table == table && c.From == name {
+					name, out.done[i] = c.To, true
+				}
+			case schema.RenameIndex:
+				if c.Table == table && c.From == name {
+					name, out.done[i] = c.To, true
+				}
+			case schema.DropConstraint:
+				if c.Table == table && c.Name == name {
+					out.done[i] = true
+
+					return ""
+				}
+			case schema.DropIndex:
+				if c.Table == table && c.Index.Name == name {
+					out.done[i] = true
+
+					return ""
+				}
+			}
+		}
+
+		return name
+	}
+
+	for _, t := range p.From().Tables {
+		ref := t.Ref()
+		if len(columns[ref]) == 0 {
+			continue
+		}
+
+		next := p.To().Table(ref)
+		at := first[ref]
+
+		for _, c := range t.Checks {
+			if !mentions(c.Expr, columns[ref]) {
+				continue
+			}
+
+			out.before[at] = append(out.before[at], schema.DropConstraint{Table: ref, Name: c.Name})
+
+			if name := leave(ref, c.Name); name != "" && next != nil {
+				for _, again := range next.Checks {
+					if again.Name == name {
+						out.after = append(out.after, schema.AddCheck{Table: ref, Check: again})
+					}
+				}
+			}
+		}
+
+		for _, i := range t.Indexes {
+			if !mentions(i.Where, columns[ref]) {
+				continue
+			}
+
+			out.before[at] = append(
+				out.before[at],
+				schema.DropIndex{Table: ref, Index: plainIndex(i)},
+			)
+
+			if name := leave(ref, i.Name); name != "" && next != nil {
+				if again := indexNamed(next, name); again != nil {
+					out.after = append(
+						out.after,
+						schema.CreateIndex{Table: ref, Index: plainIndex(again)},
+					)
+				}
+			}
+		}
+	}
+
+	return out
 }
 
 // prepareOne returns what one change of the plan becomes.
@@ -584,13 +702,13 @@ func (p parts) addColumn(d *schema.Dialect, c schema.AddColumn) []string {
 		open.Nullable = true
 
 		return []string{
-			add + column(d, &open),
+			add + addedColumn(d, &open),
 			"ALTER TABLE " + d.Table(c.Table) + " ALTER COLUMN " + definition(d, c.Column),
 		}
 	}
 
 	if c.Backfill == "" {
-		return []string{add + column(d, c.Column)}
+		return []string{add + addedColumn(d, c.Column)}
 	}
 
 	// The default fills existing rows, then goes, so the column ends up as the
@@ -624,7 +742,7 @@ func (p parts) alterColumn(d *schema.Dialect, c schema.AlterColumn) ([]string, e
 	case c.Replaces():
 		return []string{
 			"ALTER TABLE " + table + " DROP COLUMN " + d.Quote(c.From.Name),
-			"ALTER TABLE " + table + " ADD " + column(d, c.To),
+			"ALTER TABLE " + table + " ADD " + addedColumn(d, c.To),
 		}, nil
 	case c.From.Generated != "":
 		// A computed column becomes a plain one through a new column that takes
@@ -735,6 +853,19 @@ func column(d *schema.Dialect, c *schema.Column) string {
 	}
 
 	return b.String()
+}
+
+// addedColumn is column for one added to a table that may hold rows. SQL Server
+// leaves a nullable column NULL in them whatever its default, unless told to use
+// it, as every other database does.
+func addedColumn(d *schema.Dialect, c *schema.Column) string {
+	out := column(d, c)
+
+	if c.Nullable && c.Default != "" && c.Generated == "" && !c.Identity {
+		out += " WITH VALUES"
+	}
+
+	return out
 }
 
 // defaultValue writes a default in parentheses, and a bit's true or false as

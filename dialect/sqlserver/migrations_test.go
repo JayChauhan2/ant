@@ -255,3 +255,129 @@ func TestGuarded(t *testing.T) {
 
 	require.Len(t, d.Runner.Split(d, text+";\nSELECT 1"), 2)
 }
+
+// The rows a table holds take the default of a column added to it, as they do on
+// the other databases, whether the column stays nullable or not.
+func TestAddedColumnFillsRowsWithItsDefault(t *testing.T) {
+	d := migrations(t)
+	users := schema.Ref{Name: "users"}
+
+	for name, c := range map[string]struct {
+		column schema.Column
+		owner  *schema.Ref
+		want   string
+	}{
+		"nullable": {
+			schema.Column{
+				Name:     "n",
+				Type:     "int",
+				Nullable: true,
+				Default:  "2",
+			},
+			nil,
+			"ALTER TABLE [users] ADD [n] int NULL DEFAULT (2) WITH VALUES",
+		},
+		"not null": {
+			schema.Column{Name: "n", Type: "int", Default: "2"},
+			nil,
+			"ALTER TABLE [users] ADD [n] int NOT NULL DEFAULT (2)",
+		},
+		"nullable with no default": {
+			schema.Column{Name: "n", Type: "int", Nullable: true},
+			nil,
+			"ALTER TABLE [users] ADD [n] int NULL",
+		},
+		"not null after its rows are filled": {
+			schema.Column{Name: "n", Type: "int", Default: "2"},
+			&schema.Ref{Name: "teams"},
+			"ALTER TABLE [users] ADD [n] int NULL DEFAULT (2) WITH VALUES",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := parts{}.addColumn(d, schema.AddColumn{
+				Table:      users,
+				Column:     &c.column,
+				References: c.owner,
+			})
+
+			require.Equal(t, c.want, got[0])
+		})
+	}
+}
+
+// SQL Server refuses to rename a column that a check or a filtered index reads,
+// so they go before the rename and come back after it, under their new names,
+// and what the plan had to say of them is not done twice.
+func TestRenamedColumnRemakesWhatReadsIt(t *testing.T) {
+	d := migrations(t)
+
+	before := &schema.Schema{
+		Tables: []*schema.Table{
+			{
+				Name: "gauges",
+				Columns: []*schema.Column{
+					{Name: "score", Type: "int"},
+					{Name: "label", Type: "int"},
+				},
+				Checks: []*schema.Check{
+					{Name: "gauges_label_check", Expr: "[label] > 0"},
+					{Name: "gauges_score_check", Expr: "[score] > 0"},
+					{Name: "gauges_score_old_check", Expr: "[score] < 9"},
+				},
+				Indexes: []*schema.Index{
+					{
+						Name:  "gauges_open_idx",
+						Parts: []schema.IndexPart{{Column: "label"}},
+						Where: "[score] > 5",
+					},
+					{Name: "gauges_score_idx", Parts: []schema.IndexPart{{Column: "score"}}},
+				},
+			},
+		},
+	}
+
+	after := before.Clone()
+	table := after.Tables[0]
+	table.Columns[0].Name, table.Columns[0].Type = "points", "bigint"
+
+	table.Checks = []*schema.Check{
+		{Name: "gauges_label_check", Expr: "[label] > 0"},
+		{Name: "gauges_points_check", Expr: "[points] > 0"},
+	}
+
+	table.Indexes = []*schema.Index{
+		{
+			Name:  "gauges_open_idx",
+			Parts: []schema.IndexPart{{Column: "label"}},
+			Where: "[points] > 5",
+		},
+		{Name: "gauges_points_idx", Parts: []schema.IndexPart{{Column: "points"}}},
+	}
+
+	plan, err := schema.Diff(before, after, "gauges.score=points")
+	require.NoError(t, err)
+
+	script, err := schema.Script(d, plan)
+	require.NoError(t, err)
+
+	at := 0
+
+	for _, want := range []string{
+		"DROP CONSTRAINT [gauges_score_check]",
+		"DROP CONSTRAINT [gauges_score_old_check]",
+		"DROP INDEX [gauges_open_idx]",
+		"EXEC sp_rename N'[gauges].[score]', N'points', N'COLUMN'",
+		"ALTER COLUMN [points] bigint",
+		"ADD CONSTRAINT [gauges_points_check] CHECK ([points] > 0)",
+		"CREATE INDEX [gauges_open_idx] ON [gauges] ([label]) WHERE [points] > 5",
+	} {
+		i := strings.Index(script[at:], want)
+		require.GreaterOrEqual(t, i, 0, "%q is missing, or out of order, in:\n%s", want, script)
+		require.Equal(t, 1, strings.Count(script, want), "%q in:\n%s", want, script)
+
+		at += i + len(want)
+	}
+
+	require.NotContains(t, script, "gauges_label_check")
+	require.NotContains(t, script, "sp_rename N'[gauges_score_check]'")
+}
