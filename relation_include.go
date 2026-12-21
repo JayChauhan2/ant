@@ -294,14 +294,28 @@ func (q *Query[T]) relatedStatement(field *meta.Field) *qb.Select {
 const partitionAlias = "ant_partition"
 
 // numbered returns a column that numbers q's rows in q's order, starting again
-// for each value of parent.
+// for each value of parent. With no order, it numbers them in key order,
+// which keeps the same rows on every database (#400). A model with no key has no
+// such order, so which of its rows are kept is the database's choice, as for a
+// plain Limit.
 func (q *Query[T]) numbered(parent qb.Expr) qb.Selected {
+	order := q.order
+
+	if len(order) == 0 {
+		keys := q.model().Keys
+		order = make([]qb.Order, len(keys))
+
+		for i, key := range keys {
+			order[i] = qb.Order{Value: q.sources[0].col(key)}
+		}
+	}
+
 	return qb.Selected{
 		Value: qb.Func{
 			Name: "ROW_NUMBER",
 			Over: &qb.Window{
 				PartitionBy: []qb.Expr{parent},
-				OrderBy:     q.order,
+				OrderBy:     order,
 			},
 		},
 		Alias: partitionColumn,

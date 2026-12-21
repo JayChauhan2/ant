@@ -709,6 +709,14 @@ func (r *renderer) function(f qb.Func) {
 
 			r.write("ORDER BY ")
 			list(r, f.Over.OrderBy, r.order)
+		} else if r.s.OffsetFetch && f.Name == "ROW_NUMBER" {
+			// SQL Server refuses to number rows in no order, as it refuses to
+			// page them.
+			if len(f.Over.PartitionBy) > 0 {
+				r.write(" ")
+			}
+
+			r.write("ORDER BY (SELECT NULL)")
 		}
 
 		r.write(")")

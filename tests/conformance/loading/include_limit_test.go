@@ -2,6 +2,7 @@ package loading
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -38,6 +39,7 @@ func (Act) Configure(b *ant.ModelBuilder[Act]) { b.Table("conf_acts") }
 type Stage struct {
 	ID      int64
 	VenueID int64
+	Encores []Encore
 }
 
 func (Stage) Configure(b *ant.ModelBuilder[Stage]) { b.Table("conf_stages") }
@@ -121,7 +123,8 @@ func TestConformanceIncludeLimitThroughATable(t *testing.T) {
 			{ID: 3, Name: "a3"},
 			{ID: 4, Name: "a4"},
 		}
-		require.NoError(t, db.Acts.Insert(ctx, acts...))
+		// Last key first, so that only an order by key gives them in key order.
+		require.NoError(t, db.Acts.Insert(ctx, acts[3], acts[2], acts[1], acts[0]))
 
 		// Venue 1 has acts 1 to 3, venue 2 has acts 2 to 4, and venue 3 has none.
 		require.NoError(t, db.Venues.Insert(
@@ -222,6 +225,25 @@ func TestConformanceIncludeLimitThroughATable(t *testing.T) {
 			})
 		}
 
+		// With no order, Limit and Offset keep the first rows in key order, on
+		// every database. SQL Server refused a ROW_NUMBER with none (#400). The
+		// rows then come back in no set order, so only which ones is checked.
+		t.Run("many-to-many, no order", func(t *testing.T) {
+			kept := actNames(func(q *ant.Query[Act]) *ant.Query[Act] { return q.Limit(2) })
+
+			for _, names := range kept {
+				slices.Sort(names)
+			}
+
+			require.Equal(t, [][]string{{"a1", "a2"}, {"a2", "a3"}, {}}, kept)
+
+			require.Equal(
+				t,
+				[][]string{{"a3"}, {"a4"}, {}},
+				actNames(func(q *ant.Query[Act]) *ant.Query[Act] { return q.Offset(2) }),
+			)
+		})
+
 		gigTitles := func(shape func(*ant.Query[Gig]) *ant.Query[Gig]) [][]string {
 			venues, err := db.Venues.OrderBy(&Venues.ID).Include(&Venues.Gigs, shape).All(ctx)
 			require.NoError(t, err)
@@ -268,6 +290,14 @@ func TestConformanceIncludeLimitThroughATable(t *testing.T) {
 			})
 		}
 
+		t.Run("through a table, no order", func(t *testing.T) {
+			require.Equal(
+				t,
+				[][]string{{"g2"}, {"g5"}, {}},
+				gigTitles(func(q *ant.Query[Gig]) *ant.Query[Gig] { return q.Offset(1).Limit(1) }),
+			)
+		})
+
 		// Which rows a parent keeps is told by their key, so a related model
 		// with none can be loaded whole, and not limited.
 		t.Run("through a table, with no key", func(t *testing.T) {
@@ -292,6 +322,18 @@ func TestConformanceIncludeLimitThroughATable(t *testing.T) {
 				All(ctx)
 			require.ErrorIs(t, err, ant.ErrNoKey)
 			require.ErrorContains(t, err, "Venue.Encores")
+
+			// A stage's own encores hold its key, so they can be limited, though
+			// with no key to order them by, which one stays is not set.
+			stages, err := db.Stages.OrderBy(&Stages.ID).
+				Include(&Stages.Encores, func(q *ant.Query[Encore]) *ant.Query[Encore] {
+					return q.Limit(1)
+				}).
+				All(ctx)
+			require.NoError(t, err)
+			require.Len(t, stages[0].Encores, 1)
+			require.Len(t, stages[1].Encores, 1)
+			require.Empty(t, stages[2].Encores)
 		})
 	})
 }

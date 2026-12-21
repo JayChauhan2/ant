@@ -37,6 +37,38 @@ func TestInclude(t *testing.T) {
 	})
 }
 
+// An include with Limit or Offset and no order numbers the related rows in key
+// order, as a plain Limit pages them. SQL Server refused it (#400).
+func TestIncludeLimitWithoutOrder(t *testing.T) {
+	testdb.ForEach(t, func(t *testing.T, target testdb.Target) {
+		app := fixture.OpenApp(t, target)
+		ann := fixture.SeedUsers(t, app, "ann", 30)[0]
+
+		for _, title := range []string{"one", "two", "three"} {
+			require.NoError(
+				t,
+				app.Posts.Insert(t.Context(), &fixture.Post{UserID: ann.ID, Title: title}),
+			)
+		}
+
+		first, err := app.Users.NoTracking().
+			Include(&fixture.Users.Posts, func(q *ant.Query[fixture.Post]) *ant.Query[fixture.Post] {
+				return q.Limit(1)
+			}).
+			All(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, []string{"one"}, fixture.Titles(first[0].Posts))
+
+		rest, err := app.Users.NoTracking().
+			Include(&fixture.Users.Posts, func(q *ant.Query[fixture.Post]) *ant.Query[fixture.Post] {
+				return q.Offset(1)
+			}).
+			All(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, []string{"two", "three"}, fixture.Titles(rest[0].Posts))
+	})
+}
+
 func TestIncludeOne(t *testing.T) {
 	testdb.ForEach(t, func(t *testing.T, target testdb.Target) {
 		app := fixture.OpenApp(t, target)
