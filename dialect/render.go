@@ -3,9 +3,11 @@ package dialect
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"fmt"
 	"maps"
 	"math"
+	"net/netip"
 	"reflect"
 	"slices"
 	"strconv"
@@ -294,6 +296,14 @@ func boundValue(s *Syntax, v any) any {
 		return v
 	}
 
+	if s.PlainValues {
+		if text, ok := netipText(v); ok {
+			return text
+		}
+	} else if unwrapped, ok := netipUnwrap(v); ok {
+		return unwrapped
+	}
+
 	if s.TypedBytes {
 		v = typedBytes(v)
 	}
@@ -309,6 +319,129 @@ func boundValue(s *Syntax, v any) any {
 	}
 
 	return v
+}
+
+// netipText writes a netip value as its text, and the zero value as NULL, as
+// pgx writes it: a driver that converts only what database/sql does has no
+// conversion of its own for a netip.Addr or a netip.Prefix, whose columns are
+// text on those databases (#501). A secret's value is converted the same way,
+// so that it stays hidden in logs.
+func netipText(v any) (any, bool) {
+	switch t := v.(type) {
+	case netip.Addr:
+		return addrText(t)
+	case *netip.Addr:
+		if t == nil {
+			return nil, true
+		}
+
+		return addrText(*t)
+	case netip.Prefix:
+		return prefixText(t)
+	case *netip.Prefix:
+		if t == nil {
+			return nil, true
+		}
+
+		return prefixText(*t)
+	case sql.Null[netip.Addr]:
+		if !t.Valid {
+			return nil, true
+		}
+
+		return addrText(t.V)
+	case sql.Null[*netip.Addr]:
+		if !t.Valid || t.V == nil {
+			return nil, true
+		}
+
+		return addrText(*t.V)
+	case sql.Null[netip.Prefix]:
+		if !t.Valid {
+			return nil, true
+		}
+
+		return prefixText(t.V)
+	case sql.Null[*netip.Prefix]:
+		if !t.Valid || t.V == nil {
+			return nil, true
+		}
+
+		return prefixText(*t.V)
+	case qb.Secret:
+		if text, ok := netipText(t.V); ok {
+			return qb.Secret{V: text}, true
+		}
+	case *qb.Secret:
+		if t != nil {
+			if text, ok := netipText(t.V); ok {
+				return &qb.Secret{V: text}, true
+			}
+		}
+	}
+
+	return nil, false
+}
+
+// netipUnwrap takes a sql.Null around a netip value apart for a driver that
+// converts the value itself: pgx encodes a netip.Addr for inet but has no
+// encoding for the wrapper around it, so a valid one binds as the value and
+// an invalid one as NULL (#501).
+func netipUnwrap(v any) (any, bool) {
+	switch t := v.(type) {
+	case sql.Null[netip.Addr]:
+		if !t.Valid {
+			return nil, true
+		}
+
+		return t.V, true
+	case sql.Null[*netip.Addr]:
+		if !t.Valid || t.V == nil {
+			return nil, true
+		}
+
+		return *t.V, true
+	case sql.Null[netip.Prefix]:
+		if !t.Valid {
+			return nil, true
+		}
+
+		return t.V, true
+	case sql.Null[*netip.Prefix]:
+		if !t.Valid || t.V == nil {
+			return nil, true
+		}
+
+		return *t.V, true
+	case qb.Secret:
+		if inner, ok := netipUnwrap(t.V); ok {
+			return qb.Secret{V: inner}, true
+		}
+	case *qb.Secret:
+		if t != nil {
+			if inner, ok := netipUnwrap(t.V); ok {
+				return &qb.Secret{V: inner}, true
+			}
+		}
+	}
+
+	return nil, false
+}
+
+func addrText(addr netip.Addr) (any, bool) {
+	if !addr.IsValid() {
+		return nil, true
+	}
+
+	return addr.String(), true
+}
+
+func prefixText(prefix netip.Prefix) (any, bool) {
+	if !prefix.IsValid() {
+		return nil, true
+	}
+
+	return prefix.String(), true
 }
 
 // timeText writes a time, which utc has put in UTC, as text in layout, and one
