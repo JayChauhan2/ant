@@ -199,12 +199,44 @@ type Compare struct {
 	Escape rune
 }
 
+// CompareValue compares left with a bound value. The node and the value share one
+// allocation, so it is held as a *Compare, which means what a Compare does.
+func CompareValue(left Expr, op Op, v any) *Compare {
+	held := &struct {
+		compare Compare
+		value   Param
+	}{value: Param{Value: v}}
+
+	held.compare = Compare{Left: left, Op: op, Right: &held.value}
+
+	return &held.compare
+}
+
+// CompareOf returns the comparison c is, whether it is held as a Compare or as a
+// *Compare.
+func CompareOf(c Cond) (Compare, bool) {
+	switch c := c.(type) {
+	case Compare:
+		return c, true
+	case *Compare:
+		if c != nil {
+			return *c, true
+		}
+	}
+
+	return Compare{}, false
+}
+
 // In tests membership in a list, or in a subquery if Sub is set.
 type In struct {
 	Left   Expr
 	Values []Expr
 	Sub    *Select
 	Negate bool
+	// Array asks for the values as one array where the database takes one, so
+	// that the statement is the same however many there are. Values that are not
+	// all integers or all text go as a list all the same.
+	Array bool
 }
 
 // Between tests an inclusive range.
@@ -379,6 +411,8 @@ func (q requalify) cond(c Cond) Cond {
 	expr := q.expr
 
 	switch c := c.(type) {
+	case *Compare:
+		return q.cond(*c)
 	case Compare:
 		return Compare{
 			Left:    expr(c.Left),
@@ -388,7 +422,7 @@ func (q requalify) cond(c Cond) Cond {
 			Escape:  c.Escape,
 		}
 	case In:
-		return In{expr(c.Left), q.exprs(c.Values), c.Sub, c.Negate}
+		return In{expr(c.Left), q.exprs(c.Values), c.Sub, c.Negate, c.Array}
 	case Between:
 		return Between{expr(c.Left), expr(c.Low), expr(c.High)}
 	case IsNull:
@@ -574,6 +608,11 @@ type Source struct {
 type Values struct {
 	Columns []string
 	Rows    [][]Expr
+	// Like, if set, gives the columns the types of the columns Of of table Like,
+	// on a database that would otherwise read bound values as text. It adds a
+	// row of NULLs there, which a condition on a key never matches.
+	Like *TableRef
+	Of   []string
 }
 
 // JoinKind is the type of a join.
@@ -664,10 +703,12 @@ type Insert struct {
 	Returning []Selected
 }
 
-// Update is an UPDATE statement.
+// Update is an UPDATE statement. From, on a database whose syntax has it
+// (dialect.Syntax.UpdateFrom), is a source its values and conditions may read.
 type Update struct {
 	Table     *TableRef
 	Set       []Assignment
+	From      *Source
 	Where     []Cond
 	Returning []Selected
 }

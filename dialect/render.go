@@ -1053,6 +1053,7 @@ func (r *renderer) source(s qb.Source) {
 		r.valuesUnion(s.Values)
 	case s.Values != nil:
 		r.write("(VALUES ")
+		r.typedNulls(s.Values)
 
 		list(r, s.Values.Rows, func(row []qb.Expr) {
 			r.write("(")
@@ -1075,6 +1076,27 @@ func (r *renderer) source(s qb.Source) {
 		list(r, s.Values.Columns, r.quote)
 		r.write(")")
 	}
+}
+
+// typedNulls writes the first row of a VALUES list with Like: the columns of a
+// NULL row of that table. PostgreSQL gives each column of a VALUES list the type
+// its typed values have, so the bound ones after it get the type they would get if
+// assigned to the table's column, whatever that is in the database.
+func (r *renderer) typedNulls(v *qb.Values) {
+	if v.Like == nil || r.s.UntypedValues {
+		return
+	}
+
+	r.write("(")
+
+	list(r, v.Of, func(column string) {
+		r.write("(NULL::")
+		r.table(v.Like)
+		r.write(").")
+		r.quote(column)
+	})
+
+	r.write("), ")
 }
 
 // valuesUnion writes VALUES rows as SELECTs, the first of which names the columns.
@@ -1837,6 +1859,16 @@ func (r *renderer) update(s *qb.Update) {
 	r.writes(s.Table, func() {
 		r.assignments(s.Set)
 		r.output(s.Returning, "INSERTED")
+
+		if s.From != nil {
+			if !r.s.UpdateFrom && r.err == nil {
+				r.err = fmt.Errorf("%w: UPDATE ... FROM", errs.ErrUnsupported)
+			}
+
+			r.write(" FROM ")
+			r.source(*s.From)
+		}
+
 		r.where(s.Where)
 	})
 
@@ -2104,42 +2136,50 @@ func (r *renderer) escape(c rune) {
 	r.write(" ESCAPE '" + string(c) + "'")
 }
 
+// compare takes its node as a value, so that neither form it is held in is put in
+// an interface again.
+func (r *renderer) compare(c qb.Compare) {
+	// LIKE reads a JSON column as text, and its pattern is no document.
+	_, column := c.Left.(qb.Column)
+	like := c.Op == qb.OpLike || c.Op == qb.OpILike
+
+	if bind := r.jsonOperand(c.Left); bind != nil && !(column && like) {
+		c.Right = bind(c.Right)
+	}
+
+	if c.Op == qb.OpILike && r.s.NoILike {
+		r.write("LOWER(")
+		r.expr(c.Left)
+		r.write(") LIKE LOWER(")
+		r.expr(c.Right)
+		r.write(")")
+		r.escape(c.Escape)
+
+		return
+	}
+
+	r.expr(c.Left)
+	r.write(operators[c.Op])
+	// A decimal bound beside a plain column compares through the column's
+	// affinity; beside an expression it needs the cast (#384).
+	_, leftIsColumn := c.Left.(qb.Column)
+	if r.s.CastNumeric && c.Decimal && !leftIsColumn {
+		r.write("CAST(")
+		r.expr(c.Right)
+		r.write(" AS NUMERIC)")
+	} else {
+		r.expr(c.Right)
+	}
+
+	r.escape(c.Escape)
+}
+
 func (r *renderer) cond(c qb.Cond) {
 	switch c := c.(type) {
 	case qb.Compare:
-		// LIKE reads a JSON column as text, and its pattern is no document.
-		_, column := c.Left.(qb.Column)
-		like := c.Op == qb.OpLike || c.Op == qb.OpILike
-
-		if bind := r.jsonOperand(c.Left); bind != nil && !(column && like) {
-			c.Right = bind(c.Right)
-		}
-
-		if c.Op == qb.OpILike && r.s.NoILike {
-			r.write("LOWER(")
-			r.expr(c.Left)
-			r.write(") LIKE LOWER(")
-			r.expr(c.Right)
-			r.write(")")
-			r.escape(c.Escape)
-
-			return
-		}
-
-		r.expr(c.Left)
-		r.write(operators[c.Op])
-		// A decimal bound beside a plain column compares through the column's
-		// affinity; beside an expression it needs the cast (#384).
-		_, leftIsColumn := c.Left.(qb.Column)
-		if r.s.CastNumeric && c.Decimal && !leftIsColumn {
-			r.write("CAST(")
-			r.expr(c.Right)
-			r.write(" AS NUMERIC)")
-		} else {
-			r.expr(c.Right)
-		}
-
-		r.escape(c.Escape)
+		r.compare(c)
+	case *qb.Compare:
+		r.compare(*c)
 	case qb.In:
 		if bind := r.jsonOperand(c.Left); bind != nil && c.Sub == nil {
 			values := make([]qb.Expr, len(c.Values))
@@ -2250,9 +2290,23 @@ func (r *renderer) in(c qb.In) {
 		return
 	}
 
-	// A list too long for the statement's parameters goes as one array.
-	if c.Sub == nil && !r.s.NoArrayParams && len(r.args)+len(c.Values) > r.s.ParameterLimit() {
-		if array, ok := arrayOf(c.Values); ok {
+	// A list too long for the statement's parameters goes as one array, and one
+	// asked for as an array, unless a lone value makes = the plainer condition.
+	if c.Sub == nil && !r.s.NoArrayParams {
+		var (
+			array any
+			ok    bool
+		)
+
+		if c.Array && len(c.Values) > 1 {
+			array, ok = plainArray(c.Values)
+		}
+
+		if !ok && len(r.args)+len(c.Values) > r.s.ParameterLimit() {
+			array, ok = arrayOf(c.Values)
+		}
+
+		if ok {
 			r.expr(c.Left)
 
 			if c.Negate {
@@ -2295,6 +2349,53 @@ func (r *renderer) in(c qb.In) {
 	}
 
 	r.write(")")
+}
+
+// plainArray is arrayOf for values that all convert to integers, or all to text,
+// which a driver binds as an array of the column's type whatever that is.
+func plainArray(values []qb.Expr) (any, bool) {
+	first, ok := qb.ParamOf(values[0])
+	if !ok {
+		return nil, false
+	}
+
+	// The keys of most models, with no reflection.
+	switch first.Value.(type) {
+	case int64:
+		return arrayAs[int64](values)
+	case string:
+		return arrayAs[string](values)
+	}
+
+	array, ok := arrayOf(values)
+	if !ok {
+		return nil, false
+	}
+
+	switch array.(type) {
+	case []int64, []string:
+		return array, true
+	}
+
+	return nil, false
+}
+
+// arrayAs returns values as a slice of V, or false if one is not a V.
+func arrayAs[V any](values []qb.Expr) (any, bool) {
+	out := make([]V, len(values))
+
+	for i, e := range values {
+		p, ok := qb.ParamOf(e)
+		if !ok {
+			return nil, false
+		}
+
+		if out[i], ok = p.Value.(V); !ok {
+			return nil, false
+		}
+	}
+
+	return out, true
 }
 
 // arrayOf returns values as a slice of the type each converts to, for a driver

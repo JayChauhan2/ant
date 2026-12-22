@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"reflect"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 	"unsafe"
@@ -31,6 +33,19 @@ func (shapeRow) Configure(b *ModelBuilder[shapeRow]) {
 	b.Column(&shapeRows.Secret).Sensitive()
 }
 
+type checkedRow struct {
+	ID      int64
+	Name    string
+	Note    *string `ant:",token"`
+	Secret  string
+	At      time.Time
+	Version int64 `ant:",version"`
+}
+
+func (checkedRow) Configure(b *ModelBuilder[checkedRow]) {
+	b.Column(&checkedRows.Secret).Sensitive()
+}
+
 type tenantRow struct {
 	ID     int64
 	Tenant string
@@ -47,13 +62,15 @@ func (tenantRow) Configure(b *ModelBuilder[tenantRow]) {
 type tenantKey struct{}
 
 var (
-	shapeRows  = Fields[shapeRow]()
-	tenantRows = Fields[tenantRow]()
+	shapeRows   = Fields[shapeRow]()
+	checkedRows = Fields[checkedRow]()
+	tenantRows  = Fields[tenantRow]()
 )
 
 type shapeDB struct {
 	Context
 	Rows    Table[shapeRow]
+	Checked Table[checkedRow]
 	Tenants Table[tenantRow]
 }
 
@@ -400,6 +417,156 @@ func TestShapeCacheInsertsAsTheUsualWay(t *testing.T) {
 					)
 				}
 			}
+		}
+	}
+}
+
+// A save's UPDATE and DELETE of one row are the same from the cache as rendered,
+// whatever they set and check, the first time and with other values after.
+func TestShapeCacheWritesAsTheUsualWay(t *testing.T) {
+	model := meta.Of[checkedRow]()
+	version := model.Version
+
+	if version == nil || len(model.Tokens()) != 2 {
+		t.Fatalf("the model has version %v and tokens %v", version, model.Tokens())
+	}
+
+	for _, d := range shapeDialects {
+		db := shapeContext(t, d)
+		u := newUnit(db.state)
+		learned := 0
+
+		for pass := range 2 {
+			note := "note" + strconv.Itoa(pass)
+			row := &checkedRow{
+				ID:      int64(1000 + pass),
+				Name:    "n" + strconv.Itoa(pass),
+				Note:    &note,
+				Secret:  "s" + strconv.Itoa(pass),
+				At:      time.Date(2026, 1, 2, 3, 4, pass, 0, time.FixedZone("east", 3600)),
+				Version: int64(2000 + pass),
+			}
+
+			for mask := range 1 << len(model.Updatable()) {
+				var (
+					set    []*meta.Field
+					values []any
+				)
+
+				for i, f := range model.Updatable() {
+					if mask&(1<<i) != 0 {
+						set = append(set, f)
+
+						values = append(
+							values,
+							fieldParam(f, f.Value(unsafeOf(row)).Interface()).Value,
+						)
+					}
+				}
+
+				for _, match := range []rowMatch{
+					{values: []any{row.ID}},
+					{checks: []*meta.Field{version}, values: []any{row.ID, row.Version}},
+					{checks: model.Tokens()[:1], values: []any{row.ID, "one"}},
+					{checks: model.Tokens(), values: []any{row.ID, "one", int64(7)}},
+					{checks: model.Tokens(), values: []any{row.ID, nil, int64(7)}},
+					{checks: model.Tokens(), values: []any{row.ID, "one", nil}},
+				} {
+					match.model = model
+
+					for _, bump := range []bool{false, true} {
+						w := &rowWrite{
+							match:  match,
+							set:    set,
+							values: values,
+							bump:   bump,
+						}
+						w.remove = len(set) == 0 && !bump
+
+						text, args, err := u.writeSQL(context.Background(), w)
+						if err != nil {
+							t.Fatal(err)
+						}
+
+						bound := slices.Clone(values)
+
+						if bump {
+							bound = append(bound, 1)
+						}
+
+						wantText, wantArgs, err := d.Render(
+							w.statement(append(bound, match.values...)),
+						)
+						if err != nil {
+							t.Fatal(err)
+						}
+
+						if text != wantText || !reflect.DeepEqual(args, wantArgs) {
+							t.Fatalf(
+								"%s, pass %d:\ngot  %s %#v\nwant %s %#v",
+								d.Name(),
+								pass,
+								text,
+								args,
+								wantText,
+								wantArgs,
+							)
+						}
+					}
+				}
+			}
+
+			kept := *db.state.shared.writes.m.Load()
+
+			for shape, p := range kept {
+				if !p.usable() {
+					t.Fatalf("%s: no plan for %+v", d.Name(), shape)
+				}
+			}
+
+			if pass > 0 && len(kept) != learned {
+				t.Errorf("%s: %d shapes, then %d with other values", d.Name(), learned, len(kept))
+			}
+
+			learned = len(kept)
+		}
+	}
+}
+
+// An UPDATE that sets nothing is one the database refuses, never a DELETE.
+func TestWriteOfNothingIsNoDelete(t *testing.T) {
+	for _, d := range shapeDialects {
+		u := newUnit(shapeContext(t, d).state)
+		w := &rowWrite{match: rowMatch{model: meta.Of[checkedRow](), values: []any{int64(1)}}}
+
+		for range 2 {
+			text, _, err := u.writeSQL(context.Background(), w)
+			if err == nil && !strings.HasPrefix(text, "UPDATE ") {
+				t.Errorf("%s: rendered %q", d.Name(), text)
+			}
+		}
+	}
+}
+
+// A filter that reads the context is built for each write.
+func TestShapeCacheLeavesWritesOfAContextFilter(t *testing.T) {
+	db := shapeContext(t, sqlite.Dialect)
+	model := meta.Of[tenantRow]()
+	u := newUnit(db.state)
+
+	for _, tenant := range []string{"a", "b"} {
+		w := &rowWrite{
+			match:  rowMatch{model: model, values: []any{int64(1)}},
+			remove: true,
+		}
+
+		_, args, err := u.writeSQL(context.WithValue(context.Background(), tenantKey{}, tenant), w)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if want := []any{int64(1), tenant}; !reflect.DeepEqual(args, want) {
+			t.Errorf("bound %v, want %v", args, want)
 		}
 	}
 }

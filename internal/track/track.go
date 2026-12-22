@@ -40,7 +40,7 @@ type Entry struct {
 	// has been marked. Changed tells whether the fields differ.
 	State    State
 	snapshot unsafe.Pointer
-	id       identity
+	key      rowKey
 	keyed    bool
 	gone     bool // let go of, as by Detach, until tracked again
 	listed   bool // in the tracker's order
@@ -176,7 +176,7 @@ func (e *Entry) Holds(entity unsafe.Pointer) bool {
 
 	id, ok := keyOf(e.Model, entity)
 
-	return ok && id == e.id
+	return ok && id == e.id()
 }
 
 // HasOriginal reports whether the entry holds the values its row was loaded or
@@ -492,27 +492,35 @@ func (h *history) settle() {
 // keyOf, so two identities of one row are equal.
 type identity struct {
 	model *meta.Model
-	n     int64
-	key   any
+	rowKey
 }
+
+// rowKey is the key of an identity. An entry holds it alone, next to its model.
+type rowKey struct {
+	n   int64
+	key any
+}
+
+// id returns the identity of the row the entry is keyed by, if it is.
+func (e *Entry) id() identity { return identity{model: e.Model, rowKey: e.key} }
 
 // identityOf returns the identity of the row of m with key, in the form
 // meta.KeyValue gives it.
 func identityOf(m *meta.Model, key any) identity {
 	if n, ok := key.(int64); ok {
-		return identity{model: m, n: n}
+		return identity{model: m, rowKey: rowKey{n: n}}
 	}
 
-	return identity{model: m, key: key}
+	return identity{model: m, rowKey: rowKey{key: key}}
 }
 
 // value returns the key as meta.KeyValue gives it.
-func (id identity) value() any {
-	if id.key == nil {
-		return id.n
+func (k rowKey) value() any {
+	if k.key == nil {
+		return k.n
 	}
 
-	return id.key
+	return k.key
 }
 
 // firsts holds, for each model, the first tracked instance of each row, by key.
@@ -621,6 +629,9 @@ type Tracker struct {
 	// swept holds the seq at each model's last bulk delete. An entry begun by
 	// then may be of a row that delete removed, which ant cannot name.
 	swept map[*meta.Model]uint64
+	// pending holds the loads whose rows have no entries yet, oldest first. Every
+	// method that needs entries makes them first, with wake.
+	pending []*batch
 	// OnTrack and OnState report entities starting to be tracked and changing
 	// state. They run with the tracker locked, so they must not call back into it.
 	OnTrack func(*Entry)
@@ -734,7 +745,7 @@ func (t *Tracker) Empty() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	return len(t.entries) == 0
+	return len(t.entries) == 0 && len(t.pending) == 0
 }
 
 // New returns an empty tracker.
@@ -749,7 +760,7 @@ func New() *Tracker {
 
 func keyOf(m *meta.Model, entity unsafe.Pointer) (identity, bool) {
 	if n, ok, fast := m.IntKey(entity); fast {
-		return identity{model: m, n: n}, ok
+		return identity{model: m, rowKey: rowKey{n: n}}, ok
 	}
 
 	v, ok := m.KeyOf(entity)
@@ -763,7 +774,7 @@ func (t *Tracker) add(m *meta.Model, entity unsafe.Pointer, state State) *Entry 
 	var snapshot unsafe.Pointer
 
 	if state != Added {
-		snapshot = reflect.New(m.SnapshotLayout().Type).UnsafePointer()
+		snapshot = snapshotOf(m, entity)
 	}
 
 	id, keyed := keyOf(m, entity)
@@ -772,9 +783,9 @@ func (t *Tracker) add(m *meta.Model, entity unsafe.Pointer, state State) *Entry 
 	return e
 }
 
-// start fills in a new entry and tracks it. snapshot is memory for its
-// snapshot, or nil for an entry that has none, id is its key, if keyed, and
-// known the rows of its model, if the caller has them.
+// start fills in a new entry and tracks it. snapshot is its snapshot, or nil for
+// an entry that has none, id is its key, if keyed, and known the rows of its
+// model, if the caller has them.
 func (t *Tracker) start(
 	e *Entry,
 	m *meta.Model,
@@ -787,12 +798,7 @@ func (t *Tracker) start(
 ) {
 	t.seq++
 
-	e.Model, e.Entity, e.State, e.seq = m, entity, state, t.seq
-
-	if snapshot != nil {
-		snapshotInto(m, snapshot, entity)
-		e.snapshot = snapshot
-	}
+	e.Model, e.Entity, e.State, e.seq, e.snapshot = m, entity, state, t.seq, snapshot
 
 	t.entries[entity] = e
 	t.list(e)
@@ -800,7 +806,7 @@ func (t *Tracker) start(
 	// An entity's memory can later hold another row, as when a slice shifts, so
 	// the key is kept in the entry.
 	if keyed {
-		e.id, e.keyed = id, true
+		e.key, e.keyed = id.rowKey, true
 
 		if known == nil {
 			known = t.first.of(m, true)
@@ -852,7 +858,7 @@ func (t *Tracker) compact() {
 // later hold another row, as when a slice shifts, so the key is kept here.
 func (t *Tracker) identify(e *Entry) {
 	if id, ok := keyOf(e.Model, e.Entity); ok {
-		e.id, e.keyed = id, true
+		e.key, e.keyed = id.rowKey, true
 
 		t.first.claim(id, e)
 	}
@@ -864,6 +870,8 @@ func (t *Tracker) identify(e *Entry) {
 func (t *Tracker) Load(m *meta.Model, entity unsafe.Pointer) unsafe.Pointer {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+
+	t.wake()
 
 	id, ok := keyOf(m, entity)
 	if !ok {
@@ -882,7 +890,7 @@ func (t *Tracker) Load(m *meta.Model, entity unsafe.Pointer) unsafe.Pointer {
 		m,
 		entity,
 		Unchanged,
-		reflect.New(m.SnapshotLayout().Type).UnsafePointer(),
+		snapshotOf(m, entity),
 		id,
 		true,
 		known,
@@ -893,14 +901,17 @@ func (t *Tracker) Load(m *meta.Model, entity unsafe.Pointer) unsafe.Pointer {
 
 // LoadAll is Load for the rows of one query: it puts in place of each entity
 // the instance to use. The tracker is locked once, and the entries and
-// snapshots of the rows come from blocks, not one allocation each.
+// snapshots of the rows come from blocks, not one allocation each, or are not
+// made until something needs them, if none of the rows can be tracked already.
 func (t *Tracker) LoadAll(m *meta.Model, entities []unsafe.Pointer) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	if len(m.Keys) == 0 {
+	if len(m.Keys) == 0 || t.postpone(m, entities) {
 		return
 	}
+
+	t.wake()
 
 	// A tracker that holds nothing yet gets maps of the size it will need, so
 	// that they do not grow step by step.
@@ -929,6 +940,7 @@ func (t *Tracker) LoadAll(m *meta.Model, entities []unsafe.Pointer) {
 		}
 
 		e, snapshot := from.next(m, len(entities)-i)
+		snapshotInto(m, snapshot, entity)
 		t.start(e, m, entity, Unchanged, snapshot, id, true, known)
 	}
 }
@@ -939,6 +951,8 @@ func (t *Tracker) LoadAll(m *meta.Model, entities []unsafe.Pointer) {
 func (t *Tracker) Copy(m *meta.Model, entity unsafe.Pointer) *Entry {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+
+	t.wake()
 
 	if len(m.Keys) == 0 {
 		return nil
@@ -954,6 +968,8 @@ func (t *Tracker) Copy(m *meta.Model, entity unsafe.Pointer) *Entry {
 func (t *Tracker) Track(m *meta.Model, entity unsafe.Pointer, state State) *Entry {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+
+	t.wake()
 
 	return t.put(m, entity, state)
 }
@@ -1001,9 +1017,9 @@ func (t *Tracker) revert(e *Entry, revert func(entity unsafe.Pointer)) {
 	defer t.mu.Unlock()
 
 	if e.keyed && !e.Holds(e.Entity) {
-		t.first.release(e.id, e)
+		t.first.release(e.id(), e)
 
-		e.id, e.keyed = identity{}, false
+		e.key, e.keyed = rowKey{}, false
 	}
 }
 
@@ -1046,6 +1062,8 @@ func (t *Tracker) Added(
 		t.mu.Lock()
 		defer t.mu.Unlock()
 
+		t.wake()
+
 		return t.put(m, entity, Unchanged)
 	}()
 
@@ -1066,6 +1084,8 @@ func (t *Tracker) Rekey(e *Entry) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
+	t.wake()
+
 	t.identify(e)
 }
 
@@ -1074,6 +1094,8 @@ func (t *Tracker) Rekey(e *Entry) {
 func (t *Tracker) Move(e *Entry, entity unsafe.Pointer) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+
+	t.wake()
 
 	if t.entries[e.Entity] == e {
 		delete(t.entries, e.Entity)
@@ -1088,6 +1110,8 @@ func (t *Tracker) Move(e *Entry, entity unsafe.Pointer) {
 func (t *Tracker) Get(entity unsafe.Pointer) *Entry {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+
+	t.wake()
 
 	return t.entries[entity]
 }
@@ -1107,6 +1131,8 @@ func (t *Tracker) Find(m *meta.Model, key any) *Entry {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
+	t.wake()
+
 	return t.first.get(identityOf(m, key))
 }
 
@@ -1116,6 +1142,8 @@ func (t *Tracker) Find(m *meta.Model, key any) *Entry {
 func (t *Tracker) Current(m *meta.Model, key any) *Entry {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+
+	t.wake()
 
 	e := t.first.get(identityOf(m, key))
 	if e != nil && e.State != Added && e.seq <= t.swept[m] {
@@ -1143,6 +1171,8 @@ func (t *Tracker) Remove(entity unsafe.Pointer) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
+	t.wake()
+
 	if e, ok := t.entries[entity]; ok {
 		t.forget(e)
 	}
@@ -1153,6 +1183,8 @@ func (t *Tracker) Remove(entity unsafe.Pointer) {
 func (t *Tracker) Forget(e *Entry) Change {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+
+	t.wake()
 
 	t.forget(e)
 
@@ -1165,12 +1197,14 @@ func (t *Tracker) ForgetRow(m *meta.Model, key any) Change {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
+	t.wake()
+
 	id := identityOf(m, key)
 
 	var gone []*Entry
 
 	for _, e := range t.entries {
-		if e.keyed && e.id == id {
+		if e.keyed && e.id() == id {
 			gone = append(gone, e)
 		}
 	}
@@ -1188,13 +1222,15 @@ func (t *Tracker) Deleted(e *Entry) Change {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
+	t.wake()
+
 	t.forget(e)
 
 	if !e.keyed {
 		return Change{undo: func() { t.Restore(e) }}
 	}
 
-	return t.undoDeletion(e.id, []*Entry{e})
+	return t.undoDeletion(e.id(), []*Entry{e})
 }
 
 // undoDeletion records a deletion of row id, whose entries gone the tracker
@@ -1238,6 +1274,8 @@ func (t *Tracker) undoDeletion(id identity, gone []*Entry) Change {
 			t.mu.Lock()
 			defer t.mu.Unlock()
 
+			t.wake()
+
 			f()
 
 			if len(h.writes) == 0 && t.deletions[id] == h {
@@ -1265,6 +1303,8 @@ func (t *Tracker) ForgetBetween(mark, end uint64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
+	t.wake()
+
 	t.forgetBetween(mark, end)
 }
 
@@ -1274,6 +1314,8 @@ func (t *Tracker) ForgetBetween(mark, end uint64) {
 func (t *Tracker) ForgetAlone(mark, end uint64) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+
+	t.wake()
 
 	for _, e := range t.entries {
 		if e.seq > mark {
@@ -1306,15 +1348,22 @@ func (t *Tracker) forgetBetween(mark, end uint64) {
 		}
 	}
 
+	for _, e := range gone {
+		t.forget(e)
+	}
+
+	// What is left has lost its address to another entry.
+	gone = nil
+
 	for _, known := range t.first {
 		for _, e := range known.ints {
-			if began(e) && !slices.Contains(gone, e) {
+			if began(e) {
 				gone = append(gone, e)
 			}
 		}
 
 		for _, e := range known.other {
-			if began(e) && !slices.Contains(gone, e) {
+			if began(e) {
 				gone = append(gone, e)
 			}
 		}
@@ -1333,7 +1382,7 @@ func (t *Tracker) forget(e *Entry) {
 	}
 
 	if e.keyed {
-		t.first.release(e.id, e)
+		t.first.release(e.id(), e)
 	}
 
 	// The order is not searched for one entry. It is cleaned once it holds
@@ -1349,6 +1398,8 @@ func (t *Tracker) forget(e *Entry) {
 func (t *Tracker) Restore(e *Entry) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+
+	t.wake()
 
 	t.restore(e)
 }
@@ -1368,7 +1419,7 @@ func (t *Tracker) restore(e *Entry) {
 	e.gone = false
 
 	if e.keyed {
-		t.first.claim(e.id, e)
+		t.first.claim(e.id(), e)
 	}
 }
 
@@ -1388,13 +1439,15 @@ func (t *Tracker) Clear() {
 	clear(t.entries)
 	clear(t.first)
 
-	t.order, t.sorted = nil, true
+	t.order, t.sorted, t.pending = nil, true, nil
 }
 
 // Entries returns every entry, oldest first.
 func (t *Tracker) Entries() []*Entry {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+
+	t.wake()
 
 	// Every entry that entries holds is in order, once, so the two hold the
 	// same entries when they are as long as each other.
@@ -1414,6 +1467,8 @@ func (t *Tracker) Entries() []*Entry {
 func (t *Tracker) Len() int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+
+	t.wake()
 
 	return len(t.entries)
 }
