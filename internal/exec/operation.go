@@ -1,10 +1,8 @@
-package metrics
+package exec
 
 import "strings"
 
-// known are the operations ant generates. Every other statement is reported as
-// query, which bounds the number of metric series and span names.
-var known = map[string]bool{
+var knownOperations = map[string]bool{
 	"select":    true,
 	"insert":    true,
 	"update":    true,
@@ -20,15 +18,7 @@ var known = map[string]bool{
 	"save":      true,
 }
 
-// Operation returns the lowercase operation a statement performs: select,
-// insert, update, delete, merge, begin, commit, explain, truncate, savepoint,
-// rollback, release or save. It reads the statement's first word, after any
-// whitespace, comments and opening parentheses. A WITH statement is named after the statement its common table
-// expressions feed.
-//
-// Any other statement, and any statement Operation cannot read with certainty,
-// is reported as query. The result therefore has a small, fixed set of values,
-// which suits metric labels and span names.
+// Operation implements metrics.Operation.
 func Operation(text string) string {
 	word, next := cutWord(text, skipLeading(text, 0))
 	if word == "with" {
@@ -40,7 +30,7 @@ func Operation(text string) string {
 		word, _ = cutWord(text, skipLeading(text, end))
 	}
 
-	if !known[word] {
+	if !knownOperations[word] {
 		return "query"
 	}
 
@@ -113,22 +103,35 @@ func skipCTEs(text string, i int) (int, bool) {
 }
 
 // skipLeading returns the index of the first word at or after i, past
-// whitespace, comments and opening parentheses.
+// whitespace, comments and opening parentheses. Before the first word, # starts
+// a comment to the end of the line, as on MySQL and MariaDB; no statement
+// starts with it.
 func skipLeading(text string, i int) int {
 	for {
 		i = skipBlanks(text, i)
 
-		if i >= len(text) || text[i] != '(' {
+		switch {
+		case i >= len(text):
+			return i
+		case text[i] == '(':
+			i++
+		case text[i] == '#':
+			end := strings.IndexByte(text[i:], '\n')
+			if end < 0 {
+				return len(text)
+			}
+
+			i += end + 1
+		default:
 			return i
 		}
-
-		i++
 	}
 }
 
 // skipBlanks returns the index of the first character at or after i that is
-// neither whitespace nor part of a comment. An unterminated comment runs to the
-// end of the text.
+// neither whitespace nor part of a comment, or the end of the text when a
+// comment is unterminated or databases read it differently: a block comment
+// that opens another, and MySQL's /*! and /*M!.
 func skipBlanks(text string, i int) int {
 	for i < len(text) {
 		switch {
@@ -141,13 +144,15 @@ func skipBlanks(text string, i int) int {
 			}
 
 			i += end + 1
+		case strings.HasPrefix(text[i:], "/*!"), strings.HasPrefix(text[i:], "/*M!"):
+			return len(text)
 		case strings.HasPrefix(text[i:], "/*"):
-			end := strings.Index(text[i+2:], "*/")
-			if end < 0 {
+			body, _, closed := strings.Cut(text[i+2:], "*/")
+			if !closed || strings.Contains(body, "/*") {
 				return len(text)
 			}
 
-			i += end + 4
+			i += len(body) + 4
 		default:
 			return i
 		}

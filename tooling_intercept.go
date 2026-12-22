@@ -55,6 +55,10 @@ func (l *logging) After(ctx context.Context, s *Statement, o Outcome) {
 		slog.Int("args", len(s.Args)),
 	}
 
+	if rows, ok := o.Rows(); ok {
+		attrs = append(attrs, slog.Int64("rows", rows))
+	}
+
 	if l.sensitive {
 		attrs = append(attrs, slog.Any("values", loggedArgs(s.Args)))
 	}
@@ -94,9 +98,10 @@ func SlowThreshold(d time.Duration) LogOption { return func(l *logging) { l.slow
 func LogValues() LogOption { return func(l *logging) { l.sensitive = true } }
 
 // WithLogger logs every statement to logger: failures at error level, slow ones
-// at warning level, and the rest at debug level. Argument values and the
-// driver's raw error text are never logged unless LogValues asks; failures log
-// the value-free SafeErrorText classification instead (#424).
+// at warning level, and the rest at debug level. A statement with a row count
+// (Outcome.Rows) logs it as rows. Argument values and the driver's raw error
+// text are never logged unless LogValues asks; failures log the value-free
+// SafeErrorText classification instead (#424).
 func WithLogger(logger *slog.Logger, options ...LogOption) Option {
 	l := &logging{logger: logger}
 
