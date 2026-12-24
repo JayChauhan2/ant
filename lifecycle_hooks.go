@@ -132,6 +132,69 @@ func hooksOf(m *meta.Model) hookKinds {
 	return h
 }
 
+// hookMethods names every hook by its method. Validate is not one of them: an
+// application often has a Validate() error of its own, for its forms or its API,
+// which ant was never meant to call.
+var hookMethods = [...]struct {
+	name string
+	hook reflect.Type
+}{
+	{"BeforeInsert", reflect.TypeFor[BeforeInserter]()},
+	{"AfterInsert", reflect.TypeFor[AfterInserter]()},
+	{"BeforeUpdate", reflect.TypeFor[BeforeUpdater]()},
+	{"AfterUpdate", reflect.TypeFor[AfterUpdater]()},
+	{"BeforeDelete", reflect.TypeFor[BeforeDeleter]()},
+	{"AfterDelete", reflect.TypeFor[AfterDeleter]()},
+	{"AfterLoad", reflect.TypeFor[AfterLoader]()},
+	{"AfterInclude", reflect.TypeFor[AfterIncluder]()},
+}
+
+// hookSignatures reports the methods of model type t that have a hook's name and
+// not its signature. ant finds a hook by its interface, so such a method would
+// never run, and nothing would say so (#648).
+func hookSignatures(t reflect.Type) error {
+	var problems []error
+
+	p := reflect.PointerTo(t)
+
+	for _, h := range hookMethods {
+		method, ok := p.MethodByName(h.name)
+		if !ok || p.Implements(h.hook) || anotherLibrarys(method.Type) {
+			continue
+		}
+
+		problems = append(problems, fmt.Errorf(
+			"ant: %[1]s.%[2]s is never called: declare it as func (*%[1]s) %[2]s(ctx context.Context) error",
+			t.Name(),
+			h.name,
+		))
+	}
+
+	return errors.Join(problems...)
+}
+
+// anotherLibrarys reports whether a method, with its receiver first, takes a type
+// of some package other than context, as GORM's BeforeUpdate(*gorm.DB) error does.
+// A model moved to ant one query at a time keeps the hooks of the library it is
+// still used with.
+func anotherLibrarys(method reflect.Type) bool {
+	for in := range method.Ins() {
+		if in == method.In(0) {
+			continue
+		}
+
+		for in.Kind() == reflect.Pointer {
+			in = in.Elem()
+		}
+
+		if path := in.PkgPath(); path != "" && path != "context" {
+			return true
+		}
+	}
+
+	return false
+}
+
 func (n *node) hook(ctx context.Context, run func(any) error) error {
 	if ctx.Value(skipHooks{}) != nil {
 		return nil
