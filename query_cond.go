@@ -2,9 +2,11 @@ package ant
 
 import (
 	"cmp"
+	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"net/netip"
 	"reflect"
 	"strings"
 	"time"
@@ -246,18 +248,59 @@ func inList(column qb.Expr, values []qb.Expr, null, negate, nullable bool) qb.Co
 	return orNull(in, column)
 }
 
-// isNull reports whether v is stored as NULL: a nil pointer, or a value such
-// as an invalid sql.Null[T] that converts to nil.
+// isNull reports whether v is stored as NULL: a nil pointer, slice or map, the
+// zero value of a netip address or prefix, or a value such as an invalid
+// sql.Null[T] that converts to nil. A write stores the same ones as NULL.
 func isNull(v any) bool {
-	rv := reflect.ValueOf(v)
-	if !rv.IsValid() || rv.Kind() == reflect.Pointer && rv.IsNil() {
+	valuer, converts := v.(driver.Valuer)
+
+	switch rv := reflect.ValueOf(v); rv.Kind() {
+	case reflect.Invalid:
+		return true
+	case reflect.Pointer:
+		if rv.IsNil() {
+			return true
+		}
+	case reflect.Slice, reflect.Map:
+		// One with a conversion of its own says itself what nil is.
+		if rv.IsNil() && !converts {
+			return true
+		}
+	}
+
+	if zeroNetip(v) {
 		return true
 	}
 
-	if valuer, ok := v.(driver.Valuer); ok {
+	if converts {
 		value, err := valuer.Value()
 
 		return err == nil && value == nil
+	}
+
+	return false
+}
+
+// zeroNetip reports whether v holds the zero netip.Addr or netip.Prefix, which is
+// no address and is written as NULL.
+func zeroNetip(v any) bool {
+	switch v := v.(type) {
+	case netip.Addr:
+		return !v.IsValid()
+	case *netip.Addr:
+		return v != nil && !v.IsValid()
+	case netip.Prefix:
+		return !v.IsValid()
+	case *netip.Prefix:
+		return v != nil && !v.IsValid()
+	case sql.Null[netip.Addr]:
+		return v.Valid && !v.V.IsValid()
+	case sql.Null[*netip.Addr]:
+		return v.Valid && zeroNetip(v.V)
+	case sql.Null[netip.Prefix]:
+		return v.Valid && !v.V.IsValid()
+	case sql.Null[*netip.Prefix]:
+		return v.Valid && zeroNetip(v.V)
 	}
 
 	return false
