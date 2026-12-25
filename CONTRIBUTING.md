@@ -78,7 +78,7 @@ go test ./dialect -run '^$' -fuzz '^FuzzBind$' -fuzztime 2m
 
 `make budgets` counts the allocations of the hot paths on a driver that answers from memory, so the counts are the same on every machine, and fails when one goes over its budget in `tests/benchmarks`. A required job runs it. If a feature is worth more allocations, raise the budget in the same pull request and say why. If a change takes some away, lower it.
 
-`make bench-compare` runs the benchmarks on your tree and on `origin/main` (`BASE=` picks another commit) in turn, and prints benchstat's table. It fails when a benchmark takes 10% more time, 5% more memory or 1% more allocations than before and benchstat calls the difference significant. The `benchmarks` job does the same on a pull request, with the table in its summary. It is not required, since a runner's speed moves: if it fails, run it on your own machine, with nothing else running, to see whether it is real. [`tools/compare`](tools/compare/README.md) compares ant with other libraries on PostgreSQL.
+`make bench-compare` runs the benchmarks on your tree and on `origin/main` (`BASE=` picks another commit) in turn, and prints benchstat's table. It fails when a benchmark takes 10% more time, 5% more memory or 1% more allocations than before and benchstat calls the difference significant, in two measurements in a row. The `benchmarks` job does the same on a pull request, with the table in its summary. It is not required, since a runner's speed moves: if it fails, run it on your own machine, with nothing else running, to see whether it is real. [`tools/compare`](tools/compare/README.md) compares ant with other libraries on PostgreSQL.
 
 ## What a change needs
 

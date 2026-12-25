@@ -16,6 +16,11 @@ on:
 permissions:
   contents: read
 
+# go test vets every package it tests, which the vet job has already done with
+# every check, and links each test with debug information that nothing here reads.
+env:
+  GOFLAGS: -vet=off -ldflags=-w
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -98,9 +103,9 @@ jobs:
         run: make layout
       # Only main saves its caches, which pull requests then start from.
       - if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-        uses: actions/cache/save@v6
+        uses: ./.github/actions/save-go
         with:
-          path: ${{ steps.go.outputs.paths }}
+          paths: ${{ steps.go.outputs.paths }}
           key: ${{ steps.go.outputs.key }}
 
   # golangci runs golangci-lint, which checks the layout make fmt gives the code.
@@ -153,9 +158,9 @@ jobs:
           fi
       # Only main saves its caches, which pull requests then start from.
       - if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-        uses: actions/cache/save@v6
+        uses: ./.github/actions/save-go
         with:
-          path: ${{ steps.go.outputs.paths }}
+          paths: ${{ steps.go.outputs.paths }}
           key: ${{ steps.go.outputs.key }}
 
   # staticcheck takes the longest of the linters, so it has a runner of its own.
@@ -174,9 +179,9 @@ jobs:
       - run: make staticcheck
       # Only main saves its caches, which pull requests then start from.
       - if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-        uses: actions/cache/save@v6
+        uses: ./.github/actions/save-go
         with:
-          path: ${{ steps.go.outputs.paths }}
+          paths: ${{ steps.go.outputs.paths }}
           key: ${{ steps.go.outputs.key }}
 
   # antvet-plugin builds golangci-lint with antvet's module plugin, at the
@@ -228,9 +233,9 @@ jobs:
           packages: ./models
       # Only main saves its caches, which pull requests then start from.
       - if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-        uses: actions/cache/save@v6
+        uses: ./.github/actions/save-go
         with:
-          path: ${{ steps.go.outputs.paths }}
+          paths: ${{ steps.go.outputs.paths }}
           key: ${{ steps.go.outputs.key }}
 
   # Runs on every build, between Dependabot's weekly runs: fails on a
@@ -257,9 +262,9 @@ jobs:
 
       # Only main saves its caches, which pull requests then start from.
       - if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-        uses: actions/cache/save@v6
+        uses: ./.github/actions/save-go
         with:
-          path: ${{ steps.go.outputs.paths }}
+          paths: ${{ steps.go.outputs.paths }}
           key: ${{ steps.go.outputs.key }}
 
   # test is the required check. It passes when the three jobs that test on
@@ -360,9 +365,9 @@ jobs:
           fail_ci_if_error: false
       # Only main saves its caches, which pull requests then start from.
       - if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-        uses: actions/cache/save@v6
+        uses: ./.github/actions/save-go
         with:
-          path: ${{ steps.go.outputs.paths }}
+          paths: ${{ steps.go.outputs.paths }}
           key: ${{ steps.go.outputs.key }}
 
   # The value probes take the longest to compile, so they build on a runner of
@@ -396,9 +401,9 @@ jobs:
       - run: make test PACKAGES=./tests/features/value_handling/probes/... TESTFLAGS="-v -failfast"
       # Only main saves its caches, which pull requests then start from.
       - if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-        uses: actions/cache/save@v6
+        uses: ./.github/actions/save-go
         with:
-          path: ${{ steps.go.outputs.paths }}
+          paths: ${{ steps.go.outputs.paths }}
           key: ${{ steps.go.outputs.key }}
 
   # The suite again with PostgreSQL's queries on database/sql, as they run for a
@@ -450,9 +455,9 @@ jobs:
       - run: make budgets
       # Only main saves its caches, which pull requests then start from.
       - if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-        uses: actions/cache/save@v6
+        uses: ./.github/actions/save-go
         with:
-          path: ${{ steps.go.outputs.paths }}
+          paths: ${{ steps.go.outputs.paths }}
           key: ${{ steps.go.outputs.key }}
 
   # The benchmarks on the fake driver, on the pull request and on main in turn,
@@ -547,9 +552,9 @@ jobs:
           fail_ci_if_error: false
       # Only main saves its caches, which pull requests then start from.
       - if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-        uses: actions/cache/save@v6
+        uses: ./.github/actions/save-go
         with:
-          path: ${{ steps.go.outputs.paths }}
+          paths: ${{ steps.go.outputs.paths }}
           key: ${{ steps.go.outputs.key }}
 
   sqlite:
@@ -573,7 +578,7 @@ jobs:
           fail_ci_if_error: false
       # Only main saves its caches, which pull requests then start from.
       - if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-        uses: actions/cache/save@v6
+        uses: ./.github/actions/save-go
         with:
-          path: ${{ steps.go.outputs.paths }}
+          paths: ${{ steps.go.outputs.paths }}
           key: ${{ steps.go.outputs.key }}

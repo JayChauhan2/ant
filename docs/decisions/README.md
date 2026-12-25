@@ -404,6 +404,7 @@ On 2026-11-20 the decisions moved from one file, `docs/DECISIONS.md`, to a file 
 | [86](086-combinations-are-tested-against-an-oracle.md) | Combinations are tested against an oracle | active | `matrix` `oracle` `three-valued-logic` `conformance` `sql-snapshots` `known-failures` |
 | [188](188-load-keeps-generated-keys-ahead.md) | Load keeps generated keys ahead of the rows it writes | active | `anttest` `Load` `fixtures` `sequence` `identity` `IDENTITY_INSERT` |
 | [278](278-test-containers-are-a-module-of-their-own.md) | Test containers are a module of their own | active | `anttest` `containers` `testcontainers` `Docker` `TestMain` `Migrate` `Isolate` `short` `dependencies` |
+| [296](296-ci-saves-only-the-cache-entries-a-job-used.md) | CI saves only the cache entries a job used | active | `CI` `GOCACHE` `cache` `benchmarks` `runner noise` |
 
 #### Tooling
 
@@ -444,7 +445,10 @@ Before changing a file, read the decisions about it.
 | File | Decisions |
 |---|---|
 | `.claude-plugin` | [104](104-a-skill-for-coding-agents-ships-in-the-module.md) |
-| `.github/workflows/pr-ci.yml` | [15](015-integration-failures-do-not-fail-ci-yet.md) [191](191-ci-runs-vet-before-the-rest.md) [215](215-antvet-reaches-golangci-lint-the-editor-and-ci-as-one-analyzer.md) |
+| `.github/actions/save-go/action.yml` | [296](296-ci-saves-only-the-cache-entries-a-job-used.md) |
+| `.github/actions/setup-go/action.yml` | [296](296-ci-saves-only-the-cache-entries-a-job-used.md) |
+| `.github/scripts/bench_compare.py` | [296](296-ci-saves-only-the-cache-entries-a-job-used.md) |
+| `.github/workflows/pr-ci.yml` | [15](015-integration-failures-do-not-fail-ci-yet.md) [191](191-ci-runs-vet-before-the-rest.md) [215](215-antvet-reaches-golangci-lint-the-editor-and-ci-as-one-analyzer.md) [296](296-ci-saves-only-the-cache-entries-a-job-used.md) |
 | `.golangci.yml` | [77](077-layout-is-enforced-by-tools.md) |
 | `Makefile` | [77](077-layout-is-enforced-by-tools.md) [83](083-antvet-judges-only-what-it-can-see.md) [191](191-ci-runs-vet-before-the-rest.md) |
 | `ant.go` | [12](012-additions-to-the-dialect-contract.md) [21](021-configuration-runs-when-a-context-opens.md) [29](029-sessions.md) [40](040-soft-deletes-are-a-filter.md) [61](061-sessions-take-options.md) [66](066-several-models-can-share-a-table.md) [67](067-naming-and-conventions-are-global.md) [79](079-a-tracking-context-serves-one-operation-at-a-time.md) [120](120-the-root-does-not-track-and-a-session-does.md) [121](121-a-rollback-forgets-what-its-transaction-began-tracking.md) [125](125-open-refuses-a-model-it-would-misread.md) [154](154-the-ctx-carries-the-transaction.md) [155](155-a-bound-transaction-settles-what-its-contexts-did.md) [167](167-sqlite-row-locks-in-a-transaction-that-holds-the-write-lock.md) [176](176-ants-structs-have-camelcase-json-keys.md) [216](216-unix-milliseconds.md) [241](241-a-name-says-what-it-lifts-runs-and-closes.md) [256](256-a-session-is-a-diagnostics-scope-of-its-own.md) |
@@ -943,6 +947,7 @@ Tags on two or more decisions. Search the headers for the rest: `rg -l '^tags: .
 - `CheckDSN`: [118](118-a-sqlite-dsn-says-whether-foreign-keys-are-on.md) [159](159-a-sqlite-dsn-names-its-lock-behavior.md) [192](192-mysql-data-source-locations-use-a-fixed-utc-clock.md)
 - `Chunk`: [81](081-a-set-operations-members-keep-their-own-paging.md) [142](142-chunk-lets-go-of-a-group-that-has-nothing-to-save.md) [143](143-paging-arguments-out-of-range-are-errpaging.md)
 - `ChunkByKey`: [81](081-a-set-operations-members-keep-their-own-paging.md) [142](142-chunk-lets-go-of-a-group-that-has-nothing-to-save.md) [143](143-paging-arguments-out-of-range-are-errpaging.md) [275](275-a-cursor-bounds-its-first-column.md)
+- `CI`: [129](129-status-check-fails-a-deploy-gate.md) [296](296-ci-saves-only-the-cache-entries-a-job-used.md)
 - `ci`: [15](015-integration-failures-do-not-fail-ci-yet.md) [191](191-ci-runs-vet-before-the-rest.md) [215](215-antvet-reaches-golangci-lint-the-editor-and-ci-as-one-analyzer.md)
 - `cidr`: [134](134-a-type-postgresql-has-a-column-for-maps-to-it-and-reads-back.md) [258](258-netip-values-convert-as-text-where-the-driver-converts-nothing.md)
 - `closure`: [5](005-select-closures-run-client-side.md) [9](009-owner-review-of-step-1.md)
