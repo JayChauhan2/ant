@@ -1321,6 +1321,36 @@ func childrenAmong(rows []*node) map[*node][]*node {
 	return children
 }
 
+// bytesOnly reports whether t is a slice of bytes that does not scan itself.
+func bytesOnly(t reflect.Type) bool {
+	return t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.Uint8 &&
+		!reflect.PointerTo(t).Implements(reflect.TypeFor[sql.Scanner]())
+}
+
+// setKey sets f, a field of entity that refers to another row, to that row's key
+// in the form meta.Field.Key gives it. The two may differ in type, as an int64
+// key and an int32 foreign key do, and a key that f can't hold is an error. A Go
+// conversion would cut it down to the key of another row, and make a character
+// of a number. secret keeps the key out of the error.
+func setKey(f *meta.Field, entity unsafe.Pointer, key any, secret bool) error {
+	dest := f.Addr(entity)
+
+	// A binary key comes as a string, which ConvertAssign puts in a []byte and in
+	// no type made of one.
+	if text, ok := key.(string); ok && bytesOnly(f.Type) {
+		reflect.ValueOf(dest).Elem().SetBytes([]byte(text))
+
+		return nil
+	}
+
+	err := sql.ConvertAssign(driver.ScanContext{}, dest, key)
+	if err != nil && (secret || f.Sensitive) {
+		return fmt.Errorf("the key %v does not fit in a %s", printed(key, true), f.Type)
+	}
+
+	return err
+}
+
 // assignForeignKeys copies parent keys into n, and returns the fields it changed.
 func (n *node) assignForeignKeys() ([]*meta.Field, error) {
 	var changed []*meta.Field
@@ -1342,7 +1372,7 @@ func (n *node) assignForeignKeys() ([]*meta.Field, error) {
 			n.restore = append(n.restore, prior{l.field, copyOf(l.field, n.entity)})
 		}
 
-		if err := sql.ConvertAssign(driver.ScanContext{}, l.field.Addr(n.entity), key); err != nil {
+		if err := setKey(l.field, n.entity, key, l.source.Sensitive); err != nil {
 			return nil, fmt.Errorf("ant: set foreign key %s: %w", l.field.Name, err)
 		}
 
@@ -1755,13 +1785,15 @@ func (n *node) loses(row unsafe.Pointer) error {
 
 	key, _ := n.model.KeyOf(n.entity)
 
+	secret := slices.ContainsFunc(n.model.Keys, func(f *meta.Field) bool { return f.Sensitive })
+
 	return fmt.Errorf(
 		"%w: %s %v was put into a relation without being loaded, so its %s would not be saved; "+
 			"load the relation with Include first, save the values with TrackGraph, or set only "+
 			"the key to link the row as it is",
 		ErrNotTracked,
 		n.model.Type.Name(),
-		key,
+		printed(key, secret),
 		strings.Join(lost, ", "),
 	)
 }

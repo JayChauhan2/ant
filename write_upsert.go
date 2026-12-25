@@ -1277,7 +1277,10 @@ func (t *Table[T]) readBackByKey(
 			return nil, fmt.Errorf(
 				"ant: insert returned no row for %s %v",
 				model.Type.Name(),
-				model.Keys[0].Value(unsafe.Pointer(batch[i])).Interface(),
+				printed(
+					model.Keys[0].Value(unsafe.Pointer(batch[i])).Interface(),
+					model.Keys[0].Sensitive,
+				),
 			)
 		}
 	}
