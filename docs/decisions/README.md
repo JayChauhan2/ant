@@ -405,6 +405,7 @@ On 2026-11-20 the decisions moved from one file, `docs/DECISIONS.md`, to a file 
 | [188](188-load-keeps-generated-keys-ahead.md) | Load keeps generated keys ahead of the rows it writes | active | `anttest` `Load` `fixtures` `sequence` `identity` `IDENTITY_INSERT` |
 | [278](278-test-containers-are-a-module-of-their-own.md) | Test containers are a module of their own | active | `anttest` `containers` `testcontainers` `Docker` `TestMain` `Migrate` `Isolate` `short` `dependencies` |
 | [296](296-ci-saves-only-the-cache-entries-a-job-used.md) | CI saves only the cache entries a job used | active | `CI` `GOCACHE` `cache` `benchmarks` `runner noise` |
+| [299](299-test-databases-keep-their-data-in-memory.md) | Test databases keep their data in memory | active | `docker-compose` `tmpfs` `fsync` `CI` `test-speed` |
 
 #### Tooling
 
@@ -448,7 +449,7 @@ Before changing a file, read the decisions about it.
 | `.github/actions/save-go/action.yml` | [296](296-ci-saves-only-the-cache-entries-a-job-used.md) |
 | `.github/actions/setup-go/action.yml` | [296](296-ci-saves-only-the-cache-entries-a-job-used.md) |
 | `.github/scripts/bench_compare.py` | [296](296-ci-saves-only-the-cache-entries-a-job-used.md) |
-| `.github/workflows/pr-ci.yml` | [15](015-integration-failures-do-not-fail-ci-yet.md) [191](191-ci-runs-vet-before-the-rest.md) [215](215-antvet-reaches-golangci-lint-the-editor-and-ci-as-one-analyzer.md) [296](296-ci-saves-only-the-cache-entries-a-job-used.md) |
+| `.github/workflows/pr-ci.yml` | [15](015-integration-failures-do-not-fail-ci-yet.md) [191](191-ci-runs-vet-before-the-rest.md) [215](215-antvet-reaches-golangci-lint-the-editor-and-ci-as-one-analyzer.md) [296](296-ci-saves-only-the-cache-entries-a-job-used.md) [299](299-test-databases-keep-their-data-in-memory.md) |
 | `.golangci.yml` | [77](077-layout-is-enforced-by-tools.md) |
 | `Makefile` | [77](077-layout-is-enforced-by-tools.md) [83](083-antvet-judges-only-what-it-can-see.md) [191](191-ci-runs-vet-before-the-rest.md) |
 | `ant.go` | [12](012-additions-to-the-dialect-contract.md) [21](021-configuration-runs-when-a-context-opens.md) [29](029-sessions.md) [40](040-soft-deletes-are-a-filter.md) [61](061-sessions-take-options.md) [66](066-several-models-can-share-a-table.md) [67](067-naming-and-conventions-are-global.md) [79](079-a-tracking-context-serves-one-operation-at-a-time.md) [120](120-the-root-does-not-track-and-a-session-does.md) [121](121-a-rollback-forgets-what-its-transaction-began-tracking.md) [125](125-open-refuses-a-model-it-would-misread.md) [154](154-the-ctx-carries-the-transaction.md) [155](155-a-bound-transaction-settles-what-its-contexts-did.md) [167](167-sqlite-row-locks-in-a-transaction-that-holds-the-write-lock.md) [176](176-ants-structs-have-camelcase-json-keys.md) [216](216-unix-milliseconds.md) [241](241-a-name-says-what-it-lifts-runs-and-closes.md) [256](256-a-session-is-a-diagnostics-scope-of-its-own.md) |
@@ -532,6 +533,7 @@ Before changing a file, read the decisions about it.
 | `dialect/syntax.go` | [31](031-failed-saves.md) [45](045-errors-are-classified-not-wrapped.md) [74](074-dialects-state-their-differences.md) [76](076-one-clock-for-times-without-a-zone.md) [85](085-mysql-reads-the-table-it-writes-through-a-derived-table.md) [88](088-sql-server-recurses-with-union-all-and-a-path-of-keys.md) [91](091-an-upsert-checks-a-copys-version-on-mysql-and-mariadb.md) [141](141-a-statement-inside-an-each-loop-on-one-connection-is-refused.md) [152](152-open-refuses-values-the-driver-cannot-take.md) [164](164-explain-reads-each-databases-plan-statement.md) [165](165-sql-server-orders-only-where-it-counts.md) [189](189-copies-of-a-grouped-expression-are-one-expression.md) [190](190-arithmetic-on-integers-stays-integer.md) [200](200-an-enum-is-cast-only-where-it-is-a-type.md) [205](205-a-decimal-compared-with-an-expression-is-cast-to-numeric-on-sqlite.md) [210](210-a-violation-names-its-constraint.md) [218](218-json-conditions-work-on-every-database.md) [239](239-a-value-binds-as-what-its-column-holds.md) [259](259-firstorcreate-shares-the-lock-innodb-already-took.md) [260](260-mysql-stores-the-zero-time-as-the-first-of-january-of-year-one.md) [265](265-changed-rows-of-one-model-share-an-update.md) [284](284-today-is-the-utc-date-on-mysql-and-mariadb.md) |
 | `dialect/syntax_test.go` | [74](074-dialects-state-their-differences.md) [88](088-sql-server-recurses-with-union-all-and-a-path-of-keys.md) |
 | `dialect/utc_test.go` | [76](076-one-clock-for-times-without-a-zone.md) [84](084-every-time-is-bound-in-utc-where-columns-keep-no-zone.md) |
+| `docker-compose.yml` | [299](299-test-databases-keep-their-data-in-memory.md) |
 | `docs/DECISIONS.md` | [8](008-step-1-file-count.md) |
 | `docs/api.txt` | [230](230-the-core-query-api-changes-only-by-addition.md) [242](242-the-core-holds-every-name-its-methods-need.md) |
 | `errors.go` | [17](017-implemented-ahead-of-the-skeleton.md) [18](018-wrong-model-detection.md) [31](031-failed-saves.md) [65](065-scoped-relations-use-the-same-filter-path.md) [110](110-a-version-the-application-sets-is-the-one-checked.md) [120](120-the-root-does-not-track-and-a-session-does.md) [143](143-paging-arguments-out-of-range-are-errpaging.md) [150](150-a-zero-key-nothing-fills-is-refused.md) [181](181-a-validation-error-names-the-json-field-and-check-audits-stored-rows.md) [217](217-a-probe-reaches-inside-a-json-column.md) [224](224-not-found-names-the-model-and-key.md) |
@@ -568,7 +570,7 @@ Before changing a file, read the decisions about it.
 | `internal/planned/planned_test.go` | [276](276-what-reads-a-renamed-column-is-made-again.md) |
 | `internal/scan/scan.go` | [25](025-scanning.md) [84](084-every-time-is-bound-in-utc-where-columns-keep-no-zone.md) [87](087-an-embedded-field-must-be-a-struct-value.md) [134](134-a-type-postgresql-has-a-column-for-maps-to-it-and-reads-back.md) [147](147-a-projection-reads-null-into-a-plain-field-as-zero.md) [160](160-sqlite-time-aggregates-read-text.md) [207](207-outcome-reported-when-rows-finish.md) |
 | `internal/testdb/schema.go` | [16](016-test-schema-is-hand-written.md) |
-| `internal/testdb/testdb.go` | [16](016-test-schema-is-hand-written.md) [26](026-feature-examples-run-on-postgresql-only.md) |
+| `internal/testdb/testdb.go` | [16](016-test-schema-is-hand-written.md) [26](026-feature-examples-run-on-postgresql-only.md) [299](299-test-databases-keep-their-data-in-memory.md) |
 | `internal/track/pending.go` | [264](264-tracked-rows-get-entries-when-something-asks-for-one.md) |
 | `internal/track/pending_test.go` | [264](264-tracked-rows-get-entries-when-something-asks-for-one.md) |
 | `internal/track/snapshot.go` | [92](092-tracked-values-compare-as-stored.md) [273](273-a-save-refuses-to-lose-a-childs-values.md) |
@@ -947,7 +949,7 @@ Tags on two or more decisions. Search the headers for the rest: `rg -l '^tags: .
 - `CheckDSN`: [118](118-a-sqlite-dsn-says-whether-foreign-keys-are-on.md) [159](159-a-sqlite-dsn-names-its-lock-behavior.md) [192](192-mysql-data-source-locations-use-a-fixed-utc-clock.md)
 - `Chunk`: [81](081-a-set-operations-members-keep-their-own-paging.md) [142](142-chunk-lets-go-of-a-group-that-has-nothing-to-save.md) [143](143-paging-arguments-out-of-range-are-errpaging.md)
 - `ChunkByKey`: [81](081-a-set-operations-members-keep-their-own-paging.md) [142](142-chunk-lets-go-of-a-group-that-has-nothing-to-save.md) [143](143-paging-arguments-out-of-range-are-errpaging.md) [275](275-a-cursor-bounds-its-first-column.md)
-- `CI`: [129](129-status-check-fails-a-deploy-gate.md) [296](296-ci-saves-only-the-cache-entries-a-job-used.md)
+- `CI`: [129](129-status-check-fails-a-deploy-gate.md) [296](296-ci-saves-only-the-cache-entries-a-job-used.md) [299](299-test-databases-keep-their-data-in-memory.md)
 - `ci`: [15](015-integration-failures-do-not-fail-ci-yet.md) [191](191-ci-runs-vet-before-the-rest.md) [215](215-antvet-reaches-golangci-lint-the-editor-and-ci-as-one-analyzer.md)
 - `cidr`: [134](134-a-type-postgresql-has-a-column-for-maps-to-it-and-reads-back.md) [258](258-netip-values-convert-as-text-where-the-driver-converts-nothing.md)
 - `closure`: [5](005-select-closures-run-client-side.md) [9](009-owner-review-of-step-1.md)
