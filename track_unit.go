@@ -263,8 +263,9 @@ type unit struct {
 	inTx bool
 	// dry plans the unit without changing any entity, for HasChanges.
 	dry bool
-	// shared reports that rows went out in one UPDATE.
-	shared bool
+	// clash is the error of an UPDATE shared by several rows that may not fail for
+	// rows written one by one.
+	clash error
 	// alone writes each changed row in a statement of its own, and resumed takes up
 	// a save that has told interceptors and events of its changes already.
 	alone, resumed bool
@@ -2553,9 +2554,12 @@ func (u *unit) updateBatch(ctx context.Context, order []*node) (batch []*node, p
 	return batch, passed
 }
 
-// clashed reports whether a trigger made PostgreSQL refuse a shared UPDATE of u. The
-// save is then run again with each row in a statement of its own.
-func (u *unit) clashed(err error) bool { return u.shared && refusedForItsTrigger(err) }
+// clashed reports whether a shared UPDATE of u failed with err in a way that rows
+// written one by one may not: it missed a row, and only a statement for each tells
+// which (#701), or a trigger made PostgreSQL refuse it. The save is then run again
+// with each row in a statement of its own. It is not once the undo failed too, which
+// joins another error to the clash: what the save wrote may still be there.
+func (u *unit) clashed(err error) bool { return err != nil && err == u.clash }
 
 // refusedForItsTrigger reports whether err is PostgreSQL refusing an UPDATE of
 // several rows as a BEFORE trigger, run for one of them, wrote to another that the
@@ -2626,7 +2630,6 @@ func (u *unit) updateAll(ctx context.Context, to exec.Executor, batch []*node) e
 
 // updateMany writes a batch in one statement.
 func (u *unit) updateMany(ctx context.Context, to exec.Executor, batch []*node) error {
-	u.shared = true
 	model := batch[0].model
 
 	for _, n := range batch {
@@ -2655,11 +2658,17 @@ func (u *unit) updateMany(ctx context.Context, to exec.Executor, batch []*node) 
 		return stmt
 	})
 	if err != nil {
+		if refusedForItsTrigger(err) {
+			u.clash = err
+		}
+
 		return err
 	}
 
 	if affected < int64(len(batch)) {
-		return u.missing(ctx, to, batch)
+		u.clash = &ConcurrencyError{Model: model.Type.Name()}
+
+		return u.clash
 	}
 
 	return nil
@@ -2770,30 +2779,6 @@ func sharedUpdate(
 	}
 
 	return stmt
-}
-
-// missing returns the error of the first row of batch that an update did not find.
-func (u *unit) missing(ctx context.Context, to exec.Executor, batch []*node) error {
-	for _, n := range batch {
-		match, err := n.keyMatch()
-		if err != nil {
-			return err
-		}
-
-		found, err := u.matchesOne(ctx, to, n.model, match.where(true))
-		if err != nil {
-			return err
-		}
-
-		if !found {
-			key, _ := n.model.KeyOf(n.entity)
-
-			return &ConcurrencyError{Model: n.model.Type.Name(), Key: key}
-		}
-	}
-
-	// It is back, put there by another transaction since.
-	return &ConcurrencyError{Model: batch[0].model.Type.Name()}
 }
 
 // stampUpdate sets the UpdatedAt of a row about to be updated. One the application
