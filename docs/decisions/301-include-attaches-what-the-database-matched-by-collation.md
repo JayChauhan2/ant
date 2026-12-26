@@ -1,5 +1,5 @@
 ---
-id: 300
+id: 301
 title: "Include attaches what the database matched by collation"
 area: relations
 status: active
@@ -11,7 +11,7 @@ code: [relation_include.go]
 tests: [tests/conformance/loading/include_test.go]
 ---
 
-# 300. Include attaches what the database matched by collation
+# 301. Include attaches what the database matched by collation
 
 **In short:** a related row whose text key differs from its parent's only in case, or in trailing spaces, is attached to that parent when the database matched the two; under a collation that compares bytes, such keys stay apart.
 
